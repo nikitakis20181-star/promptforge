@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PromptForge</title>
+<style>
+:root{--bg:#f6f5f2;--card:#fff;--fg:#1c1b1a;--muted:#6b6762;--line:#dedad3;--accent:#c2410c}
+@media(prefers-color-scheme:dark){:root{--bg:#161514;--card:#201f1d;--fg:#eeebe6;--muted:#a39e96;--line:#37342f;--accent:#fb923c}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,sans-serif}
+main{max-width:760px;margin:0 auto;padding:32px 16px}
+h1{margin:0;font-size:28px}p.sub{margin:4px 0 24px;color:var(--muted)}
+label{display:block;margin:14px 0 4px;font-weight:600}
+input,textarea,select{width:100%;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--fg);font:inherit}
+.row{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+button{margin-top:18px;padding:11px 22px;border:0;border-radius:8px;background:var(--accent);color:var(--bg);font:600 16px system-ui;cursor:pointer}
+button:disabled{opacity:.5}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin-top:14px}
+pre{white-space:pre-wrap;word-break:break-word;margin:8px 0 0;font-size:14px}
+.meta{color:var(--muted);font-size:14px}
+#demo,.warn{border-left:4px solid var(--accent);padding:8px 12px;margin:10px 0;background:var(--card)}
+</style>
+</head>
+<body>
+<main>
+<h1>PromptForge</h1>
+<p class="sub">Опишите задачу и получите топ-3 промпта с метриками.</p>
+<div id="demo" hidden>Демо-режим: ответы и оценки имитируются. Подключите модель в .env.</div>
+<form id="form">
+  <label for="key">API-ключ</label>
+  <input id="key" type="password" required placeholder="pf_…" autocomplete="off">
+  <label for="task">Задача</label>
+  <textarea id="task" rows="3" required minlength="10" placeholder="Определять тональность отзыва: positive, negative или neutral"></textarea>
+  <label for="cases">Примеры, по одному на строку: вход =&gt; ожидаемый ответ (необязательно)</label>
+  <textarea id="cases" rows="7" placeholder="Доставили быстро, всё отлично => positive"></textarea>
+  <input id="csv" type="file" accept=".csv,text/csv" aria-label="Загрузить примеры из CSV">
+  <div class="row">
+    <div><label for="scorer">Оценка</label><select id="scorer">
+      <option value="judge">LLM-судья</option><option value="contains">Содержит ответ</option><option value="exact">Точное совпадение</option></select></div>
+    <div><label for="population">Вариантов</label><input id="population" type="number" min="4" max="200" value="100"></div>
+    <div><label for="generations">Поколений</label><input id="generations" type="number" min="0" max="10" value="3"></div>
+    <div><label for="max_calls">Лимит вызовов</label><input id="max_calls" type="number" min="20" max="4000" value="1500"></div>
+  </div>
+  <button id="go">Оптимизировать</button>
+  <button id="stop" type="button" hidden>Отменить</button>
+  <button id="history" type="button">История</button>
+</form>
+<div id="status" class="card" hidden role="status"></div>
+<div id="out"></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+// All model output goes through textContent, never innerHTML.
+const el = (tag, text, cls) => { const n = document.createElement(tag); n.textContent = text; if (cls) n.className = cls; return n; };
+fetch('/health').then(r => r.json()).then(h => { $('demo').hidden = !h.demo; });
+
+async function api(path, options = {}) {
+  const response = await fetch(path, {...options, headers: {
+    'Authorization': 'Bearer ' + $('key').value.trim(), 'Content-Type': 'application/json'}});
+  const data = await response.json();
+  if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail));
+  return data;
+}
+
+function card(title, r) {
+  const box = el('div', '', 'card');
+  box.append(el('strong', title));
+  const parts = [`отложенные: ${r.holdout_score ?? '—'}`, `обучающие: ${r.train_score}`,
+    `прошли: ${r.pass_rate == null ? '—' : Math.round(r.pass_rate * 100) + '%'}`,
+    `${r.avg_latency_ms} мс`, `токены: ${r.avg_input_tokens} / ${r.avg_output_tokens}`];
+  if (r.lift_vs_baseline != null) parts.push(`к базовому: ${r.lift_vs_baseline > 0 ? '+' : ''}${r.lift_vs_baseline} [${r.ci95.join('; ')}]`, r.significant ? 'значимо' : 'не значимо');
+  const copy = el('button', 'Копировать');
+  copy.type = 'button';
+  copy.onclick = () => navigator.clipboard.writeText(r.prompt).then(() => { copy.textContent = 'Скопировано'; });
+  box.append(el('div', parts.join(' · '), 'meta'), el('pre', r.prompt), copy);
+  return box;
+}
+
+function show(r) {
+  $('out').replaceChildren();
+  $('status').hidden = false;
+  $('status').textContent = `Протестировано вариантов: ${r.variants_tested} · вызовов: ${r.llm_calls} · токены: ${r.input_tokens} / ${r.output_tokens} · примеры: ${r.train_cases} обучающих, ${r.holdout_cases} отложенных`;
+  r.warnings.forEach(w => $('out').append(el('div', w, 'warn')));
+  r.top.forEach((p, i) => $('out').append(card(`№${i + 1} (${p.origin})`, p)));
+  $('out').append(card('Базовый промпт', r.baseline));
+}
+
+// Minimal CSV reader: two columns (input, expected), quotes and newlines supported.
+function parseCsv(text) {
+  const rows = [[]]; let cell = '', quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) { if (c !== '"') cell += c; else if (text[i + 1] === '"') { cell += '"'; i++; } else quoted = false; }
+    else if (c === '"') quoted = true;
+    else if (c === ',') { rows.at(-1).push(cell); cell = ''; }
+    else if (c === '\n') { rows.at(-1).push(cell); cell = ''; rows.push([]); }
+    else if (c !== '\r') cell += c;
+  }
+  rows.at(-1).push(cell);
+  return rows.filter(r => r[0].trim());
+}
+
+$('csv').addEventListener('change', async () => {
+  const file = $('csv').files[0];
+  if (!file) return;
+  const clean = v => (v || '').replace(/\s+/g, ' ').trim();
+  $('cases').value = parseCsv(await file.text())
+    .map(([input, expected]) => clean(expected) ? `${clean(input)} => ${clean(expected)}` : clean(input)).join('\n');
+});
+
+let current = null;
+$('stop').onclick = () => api(`/v1/optimizations/${current}/cancel`, {method: 'POST'}).catch(e => { $('status').textContent = e.message; });
+$('history').onclick = async () => {
+  try {
+    const runs = await api('/v1/optimizations');
+    $('out').replaceChildren(...runs.map(run => {
+      const box = el('div', '', 'card');
+      box.append(el('strong', run.task), el('div', `${run.created_at.slice(0, 16).replace('T', ' ')} UTC · ${run.status}`, 'meta'));
+      if (run.status === 'done') {
+        const open = el('button', 'Открыть');
+        open.onclick = async () => show((await api('/v1/optimizations/' + run.id)).result);
+        box.append(open);
+      }
+      return box;
+    }));
+  } catch (error) { $('status').hidden = false; $('status').textContent = error.message; }
+};
+
+$('form').addEventListener('submit', async event => {
+  event.preventDefault();
+  $('go').disabled = true; $('out').replaceChildren(); $('status').hidden = false; $('status').textContent = 'Запуск…';
+  try {
+    const cases = $('cases').value.split('\n').filter(l => l.trim()).map(line => {
+      const at = line.lastIndexOf('=>');
+      return at < 0 ? {input: line.trim()} : {input: line.slice(0, at).trim(), expected: line.slice(at + 2).trim()};
+    });
+    const body = {task: $('task').value, test_cases: cases, scorer: $('scorer').value,
+      population: +$('population').value, generations: +$('generations').value, max_calls: +$('max_calls').value};
+    const {id} = await api('/v1/optimizations', {method: 'POST', body: JSON.stringify(body)});
+    let run;
+    current = id;
+    $('stop').hidden = false;
+    do {
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      run = await api('/v1/optimizations/' + id);
+      $('status').textContent = `${run.stage} · вызовов LLM: ${run.llm_calls}`;
+    } while (run.status === 'running');
+    if (run.status === 'failed') throw new Error(run.error);
+    if (run.status === 'cancelled') $('status').textContent = 'Запуск отменён';
+    else show(run.result);
+  } catch (error) {
+    $('status').textContent = 'Ошибка: ' + error.message;
+  } finally {
+    $('go').disabled = false;
+    $('stop').hidden = true;
+  }
+});
+</script>
+</body>
+</html>

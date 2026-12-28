@@ -1,0 +1,19 @@
+{
+  "task": "Classify the sentiment of a customer review. Answer with one word: positive, negative or neutral.",
+  "scorer": "contains",
+  "test_cases": [
+    {"input": "Arrived fast and works perfectly.", "expected": "positive"},
+    {"input": "Broke after two days. Waste of money.", "expected": "negative"},
+    {"input": "It is a phone case. It is black.", "expected": "neutral"},
+    {"input": "I expected more, the battery dies by noon.", "expected": "negative"},
+    {"input": "Best purchase this year!", "expected": "positive"},
+    {"input": "The package was delivered on Tuesday.", "expected": "neutral"},
+    {"input": "Oh great, another charger that does not charge.", "expected": "negative"},
+    {"input": "Not bad at all, I'd buy it again.", "expected": "positive"},
+    {"input": "Comes with a manual in three languages.", "expected": "neutral"},
+    {"input": "Support never answered my emails.", "expected": "negative"},
+    {"input": "My daughter loves it.", "expected": "positive"},
+    {"input": "The size is 20 by 30 cm.", "expected": "neutral"},
+    {"input": "Looks nice in photos, feels cheap in hand.", "expected": "negative"}
+  ]
+}
